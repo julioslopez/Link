@@ -1,0 +1,30 @@
+[package]
+name = "agent-local"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Privileged local daemon (multi-station mTLS manager, IPC server, and NIC capture) for PLC Cloud Bridge"
+
+[dependencies]
+bytes.workspace = true
+chrono.workspace = true
+futures-util.workspace = true
+pcap.workspace = true
+plc-bridge-core = { path = "../core" }
+plc-bridge-proto = { path = "../proto" }
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true
+tokio-tungstenite.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+agent-remote = { path = "../agent-remote" }
+rcgen.workspace = true
+tempfile.workspace = true

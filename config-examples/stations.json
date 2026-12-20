@@ -1,0 +1,56 @@
+{
+  "version": "1.0",
+  "global_settings": {
+    "ipc_socket": "\\\\.\\pipe\\plc-bridge",
+    "log_level": "info",
+    "audit_log_path": "./audit.log"
+  },
+  "stations": [
+    {
+      "id": "station-plant-a",
+      "name": "Siemens Cloud - Plant A",
+      "group": "Production",
+      "enabled": true,
+      "auto_connect": false,
+      "remote_url": "wss://vm-plant-a.example.com:443/tunnel",
+      "auth": {
+        "client_cert_path": "./certs/plant-a-client.crt",
+        "client_key_path": "./certs/plant-a-client.key",
+        "ca_cert_path": "./certs/plant-a-ca.crt"
+      },
+      "local_network": {
+        "nic_name": "Ethernet 2",
+        "allowed_ethertypes": ["0x8892", "0x88CC", "0x0806", "0x0800"],
+        "allowed_tcp_ports": [102, 4840, 80, 443],
+        "allowed_subnets": ["192.168.0.0/24", "10.10.0.0/16"]
+      },
+      "proxy": {
+        "use_system_proxy": true,
+        "custom_proxy_url": null
+      }
+    },
+    {
+      "id": "station-plant-b",
+      "name": "Siemens Cloud - Plant B (Testing)",
+      "group": "Staging",
+      "enabled": true,
+      "auto_connect": true,
+      "remote_url": "wss://vm-plant-b.example.com:443/tunnel",
+      "auth": {
+        "client_cert_path": "./certs/plant-b-client.crt",
+        "client_key_path": "./certs/plant-b-client.key",
+        "ca_cert_path": "./certs/plant-b-ca.crt"
+      },
+      "local_network": {
+        "nic_name": "eth0",
+        "allowed_ethertypes": ["0x8892", "0x88CC", "0x0806", "0x0800"],
+        "allowed_tcp_ports": [102, 4840],
+        "allowed_subnets": ["192.168.10.0/24"]
+      },
+      "proxy": {
+        "use_system_proxy": false,
+        "custom_proxy_url": "http://proxy.corp.local:8080"
+      }
+    }
+  ]
+}

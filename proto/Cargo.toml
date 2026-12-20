@@ -1,0 +1,13 @@
+[package]
+name = "plc-bridge-proto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Binary tunnel framing (12-byte Big-Endian header) and MessagePack control definitions for PLC Cloud Bridge"
+
+[dependencies]
+bytes.workspace = true
+rmp-serde.workspace = true
+serde.workspace = true
+thiserror.workspace = true

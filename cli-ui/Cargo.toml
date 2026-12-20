@@ -1,0 +1,26 @@
+[package]
+name = "cli-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Reactive local graphical UI, profile CRUD manager, diagnostics viewer, and IPC CLI for PLC Cloud Bridge"
+
+[dependencies]
+agent-local = { path = "../agent-local" }
+chrono.workspace = true
+ipnet.workspace = true
+plc-bridge-core = { path = "../core" }
+plc-bridge-proto = { path = "../proto" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+agent-remote = { path = "../agent-remote" }
+rcgen.workspace = true
+tempfile.workspace = true

@@ -1,0 +1,26 @@
+[package]
+name = "plc-bridge-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Shared framing codec, multi-station JSON configuration schema, isolated mTLS loader, state machine, L2/BPF filter rules, audit schema, and network traits"
+
+[dependencies]
+bytes.workspace = true
+chrono.workspace = true
+ipnet.workspace = true
+plc-bridge-proto = { path = "../proto" }
+rand.workspace = true
+rustls.workspace = true
+rustls-pemfile.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+url.workspace = true
+x509-parser.workspace = true
+
+[dev-dependencies]
+rcgen.workspace = true
+tempfile.workspace = true

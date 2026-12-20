@@ -1,0 +1,967 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>PLC Cloud Bridge — Multi-Station Industrial Connector</title>
+<style>
+  :root {
+    --bg: #0f141b;
+    --panel: #161d27;
+    --panel-alt: #1d2633;
+    --border: #2a3545;
+    --text: #e6edf5;
+    --muted: #8ea0b5;
+    --accent: #00b5ad;
+    --accent-hover: #009c95;
+    --info: #38bdf8;
+    --ok: #22c55e;
+    --warn: #f59e0b;
+    --err: #ef4444;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 14px;
+    line-height: 1.45;
+  }
+  header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 14px 22px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    position: sticky;
+    top: 0;
+    z-index: 20;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .brand-mark {
+    width: 34px;
+    height: 34px;
+    border-radius: 8px;
+    background: linear-gradient(135deg, #00b5ad, #0284c7);
+    display: grid;
+    place-items: center;
+    font-weight: 800;
+    color: #061318;
+    font-size: 15px;
+  }
+  .brand h1 {
+    margin: 0;
+    font-size: 16px;
+    letter-spacing: 0.2px;
+  }
+  .brand .sub {
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .header-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    background: var(--panel-alt);
+    border: 1px solid var(--border);
+  }
+  .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--muted);
+  }
+  .dot.ok { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+  .dot.warn { background: var(--warn); }
+  .dot.err { background: var(--err); }
+  .dot.info { background: var(--info); }
+
+  button {
+    cursor: pointer;
+    border: 1px solid var(--border);
+    background: var(--panel-alt);
+    color: var(--text);
+    padding: 7px 12px;
+    border-radius: 6px;
+    font-size: 13px;
+    font-weight: 600;
+    transition: background 0.15s, border-color 0.15s;
+  }
+  button:hover { background: #263244; }
+  button.primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #041918;
+  }
+  button.primary:hover { background: var(--accent-hover); }
+  button.danger {
+    background: rgba(239, 68, 68, 0.16);
+    border-color: rgba(239, 68, 68, 0.5);
+    color: #fca5a5;
+  }
+  button.danger:hover { background: rgba(239, 68, 68, 0.28); }
+  button.sm { padding: 5px 9px; font-size: 12px; }
+
+  main {
+    max-width: 1360px;
+    margin: 0 auto;
+    padding: 18px 22px 48px;
+  }
+
+  .banner {
+    display: none;
+    padding: 12px 16px;
+    border-radius: 8px;
+    margin-bottom: 16px;
+    border: 1px solid rgba(245, 158, 11, 0.45);
+    background: rgba(245, 158, 11, 0.12);
+    color: #fde68a;
+  }
+  .banner.visible { display: block; }
+  .banner code {
+    display: inline-block;
+    margin-top: 6px;
+    padding: 4px 8px;
+    background: rgba(0, 0, 0, 0.35);
+    border-radius: 4px;
+    font-family: var(--mono);
+    font-size: 12px;
+    color: #fff;
+  }
+
+  .summary-bar {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    gap: 10px;
+    margin-bottom: 18px;
+  }
+  .stat-box {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 14px;
+  }
+  .stat-label { font-size: 11px; text-transform: uppercase; color: var(--muted); letter-spacing: 0.5px; }
+  .stat-value { font-size: 20px; font-weight: 700; margin-top: 2px; font-family: var(--mono); }
+
+  .stations-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(390px, 1fr));
+    gap: 14px;
+  }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 15px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+  }
+  .card.active { border-color: rgba(34, 197, 94, 0.55); }
+  .card.error { border-color: rgba(239, 68, 68, 0.55); }
+  .card-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 10px;
+  }
+  .card-title { font-size: 15px; font-weight: 700; }
+  .card-sub {
+    font-size: 12px;
+    color: var(--muted);
+    font-family: var(--mono);
+    margin-top: 2px;
+    word-break: break-all;
+  }
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
+  .badge.disconnected { background: #263140; color: #b5c4d6; }
+  .badge.connecting { background: rgba(56, 189, 248, 0.18); color: #7dd3fc; }
+  .badge.connected { background: rgba(34, 197, 94, 0.18); color: #86efac; }
+  .badge.reconnecting { background: rgba(245, 158, 11, 0.2); color: #fcd34d; }
+  .badge.error { background: rgba(239, 68, 68, 0.2); color: #fca5a5; }
+
+  .meta-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px 12px;
+    padding: 9px 10px;
+    background: var(--panel-alt);
+    border-radius: 7px;
+    font-size: 12px;
+  }
+  .meta-k { color: var(--muted); font-size: 11px; }
+  .meta-v { font-family: var(--mono); font-size: 12px; margin-top: 1px; }
+
+  .err-box {
+    background: rgba(239, 68, 68, 0.12);
+    border: 1px solid rgba(239, 68, 68, 0.35);
+    color: #fecaca;
+    border-radius: 6px;
+    padding: 7px 9px;
+    font-size: 12px;
+    font-family: var(--mono);
+    word-break: break-word;
+  }
+
+  .card-actions {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    padding-top: 4px;
+    border-top: 1px solid var(--border);
+  }
+  .btn-group { display: flex; gap: 6px; flex-wrap: wrap; }
+
+  /* Collapsible Logs Panel */
+  .logs-section {
+    margin-top: 22px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    overflow: hidden;
+  }
+  .logs-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 11px 16px;
+    background: var(--panel-alt);
+    cursor: pointer;
+    user-select: none;
+  }
+  .logs-controls {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    flex-wrap: wrap;
+    padding: 10px 16px;
+    border-bottom: 1px solid var(--border);
+  }
+  .logs-body {
+    max-height: 270px;
+    overflow-y: auto;
+    font-family: var(--mono);
+    font-size: 12px;
+    padding: 6px 12px;
+  }
+  .logs-section.collapsed .logs-controls,
+  .logs-section.collapsed .logs-body { display: none; }
+  .log-row {
+    display: grid;
+    grid-template-columns: 88px 56px 140px 1fr;
+    gap: 8px;
+    padding: 4px 4px;
+    border-bottom: 1px solid rgba(42, 53, 69, 0.45);
+  }
+  .log-level-INFO { color: var(--info); font-weight: 700; }
+  .log-level-WARN { color: var(--warn); font-weight: 700; }
+  .log-level-ERROR { color: var(--err); font-weight: 700; }
+
+  /* Modal */
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(5, 8, 12, 0.72);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    z-index: 50;
+    padding: 16px;
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal {
+    width: 100%;
+    max-width: 720px;
+    max-height: 92vh;
+    overflow-y: auto;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 18px 20px;
+  }
+  .modal h2 { margin: 0 0 12px; font-size: 17px; }
+  .form-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 11px 14px;
+  }
+  .form-full { grid-column: 1 / -1; }
+  label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+  input, select {
+    width: 100%;
+    padding: 7px 9px;
+    background: var(--bg);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    font-size: 13px;
+    font-family: var(--sans);
+  }
+  input.mono { font-family: var(--mono); }
+  .inline-row { display: flex; gap: 8px; align-items: center; }
+  .checkbox-row { display: flex; gap: 18px; align-items: center; padding-top: 6px; }
+  .checkbox-row label { display: inline-flex; align-items: center; gap: 6px; margin: 0; color: var(--text); cursor: pointer; }
+  .checkbox-row input { width: auto; }
+  .validation-list {
+    margin: 10px 0;
+    padding: 10px 12px;
+    border-radius: 6px;
+    background: rgba(239, 68, 68, 0.14);
+    border: 1px solid rgba(239, 68, 68, 0.4);
+    color: #fecaca;
+    font-size: 12px;
+    display: none;
+  }
+  .validation-list.visible { display: block; }
+  .tls-result {
+    margin-top: 8px;
+    padding: 8px 10px;
+    border-radius: 6px;
+    font-size: 12px;
+    display: none;
+  }
+  .tls-result.ok { display: block; background: rgba(34, 197, 94, 0.14); border: 1px solid rgba(34, 197, 94, 0.45); color: #bbf7d0; }
+  .tls-result.err { display: block; background: rgba(239, 68, 68, 0.14); border: 1px solid rgba(239, 68, 68, 0.45); color: #fecaca; }
+  .modal-footer {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 16px;
+    padding-top: 12px;
+    border-top: 1px solid var(--border);
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <div class="brand-mark">LC</div>
+    <div>
+      <h1>PLC Cloud Bridge</h1>
+      <div class="sub" id="config-path-label">Multi-Station Industrial Connector (L2 PROFINET + L3 S7comm)</div>
+    </div>
+  </div>
+  <div class="header-actions">
+    <span class="pill" id="sse-pill"><span class="dot info" id="sse-dot"></span><span id="sse-text">Conectando...</span></span>
+    <button class="sm" onclick="refreshInterfaces(true)">Refrescar NICs</button>
+    <button class="primary" onclick="openCreateModal()">+ Nueva Estación</button>
+    <button class="danger" onclick="disconnectAll()">Kill Switch (Desconectar Todas)</button>
+  </div>
+</header>
+
+<main>
+  <div id="l2-banner" class="banner"></div>
+
+  <section class="summary-bar">
+    <div class="stat-box">
+      <div class="stat-label">Estaciones Conectadas</div>
+      <div class="stat-value" id="stat-connected">0 / 0</div>
+    </div>
+    <div class="stat-box">
+      <div class="stat-label">Tramas L2 (TX / RX)</div>
+      <div class="stat-value" id="stat-l2">0 / 0</div>
+    </div>
+    <div class="stat-box">
+      <div class="stat-label">Sesiones / Tramas L3 TCP</div>
+      <div class="stat-value" id="stat-l3">0 (0 / 0)</div>
+    </div>
+    <div class="stat-box">
+      <div class="stat-label">Adaptadores L2 Detectados</div>
+      <div class="stat-value" id="stat-nics">0</div>
+    </div>
+  </section>
+
+  <section id="stations-grid" class="stations-grid"></section>
+
+  <section id="logs-section" class="logs-section">
+    <div class="logs-header" onclick="toggleLogs()">
+      <strong>Visor de Logs y Diagnóstico en Tiempo Real (<span id="log-count">0</span>)</strong>
+      <span id="logs-toggle-label">Ocultar ▾</span>
+    </div>
+    <div class="logs-controls">
+      <label style="margin:0;width:auto">Estación:
+        <select id="log-station-filter" onchange="fetchLogs()" style="width:auto;margin-left:6px">
+          <option value="ALL">Todas</option>
+          <option value="SYSTEM">Sistema</option>
+        </select>
+      </label>
+      <label style="margin:0;width:auto">Nivel:
+        <select id="log-level-filter" onchange="fetchLogs()" style="width:auto;margin-left:6px">
+          <option value="">Todos</option>
+          <option value="INFO">INFO</option>
+          <option value="WARN">WARN</option>
+          <option value="ERROR">ERROR</option>
+        </select>
+      </label>
+      <span style="margin-left:auto;color:var(--muted);font-size:11px">Claves privadas redactadas automáticamente</span>
+    </div>
+    <div id="logs-body" class="logs-body"></div>
+  </section>
+</main>
+
+<!-- Modal CRUD Perfil de Estación -->
+<div id="profile-modal" class="modal-backdrop">
+  <div class="modal">
+    <h2 id="modal-title">Nueva Estación Remota</h2>
+    <div id="form-errors" class="validation-list"></div>
+    <form id="station-form" onsubmit="submitStationForm(event)">
+      <div class="form-grid">
+        <div>
+          <label for="f-id">ID de Estación *</label>
+          <input id="f-id" class="mono" placeholder="station-plant-a" required />
+        </div>
+        <div>
+          <label for="f-name">Nombre del Perfil *</label>
+          <input id="f-name" placeholder="Siemens Cloud - Planta A" required />
+        </div>
+        <div>
+          <label for="f-group">Grupo</label>
+          <input id="f-group" placeholder="Production" />
+        </div>
+        <div class="checkbox-row">
+          <label><input type="checkbox" id="f-enabled" checked /> Habilitada</label>
+          <label><input type="checkbox" id="f-auto" /> Auto-conectar</label>
+        </div>
+
+        <div>
+          <label for="f-host">Host / IP Remoto (WSS) *</label>
+          <input id="f-host" class="mono" placeholder="vm-plant-a.example.com" required />
+        </div>
+        <div class="inline-row">
+          <div style="flex:1">
+            <label for="f-port">Puerto *</label>
+            <input id="f-port" type="number" min="1" max="65535" value="443" required />
+          </div>
+          <div style="flex:1.4">
+            <label for="f-path">Ruta WebSocket</label>
+            <input id="f-path" class="mono" value="/tunnel" />
+          </div>
+        </div>
+
+        <div class="form-full">
+          <label for="f-nic-select">Adaptador de Red Local (list_interfaces) *</label>
+          <div class="inline-row">
+            <select id="f-nic-select" onchange="syncNicInput()" style="flex:1.2"></select>
+            <input id="f-nic" class="mono" placeholder="Ethernet 2 / eth0" style="flex:1" required />
+            <button type="button" class="sm" onclick="refreshInterfaces(true)">Refrescar</button>
+          </div>
+        </div>
+
+        <div class="form-full">
+          <label for="f-ca">Certificado CA de Confianza (mTLS) *</label>
+          <input id="f-ca" class="mono" placeholder="./certs/plant-a-ca.crt" required />
+        </div>
+        <div>
+          <label for="f-cert">Certificado de Cliente *</label>
+          <input id="f-cert" class="mono" placeholder="./certs/plant-a-client.crt" required />
+        </div>
+        <div>
+          <label for="f-key">Clave Privada de Cliente *</label>
+          <input id="f-key" class="mono" placeholder="./certs/plant-a-client.key" required />
+        </div>
+        <div class="form-full">
+          <button type="button" class="sm" onclick="verifyTlsBeforeSave()">Verificar Certificados mTLS</button>
+          <div id="tls-verify-result" class="tls-result"></div>
+        </div>
+
+        <div>
+          <label for="f-ports">Puertos TCP L3 Permitidos (S7comm: 102) *</label>
+          <input id="f-ports" class="mono" value="102, 4840, 80, 443" required />
+        </div>
+        <div>
+          <label for="f-subnets">Subredes Locales Permitidas (CIDR)</label>
+          <input id="f-subnets" class="mono" value="192.168.0.0/24" />
+        </div>
+
+        <div>
+          <label for="f-hb">Heartbeat (ms)</label>
+          <input id="f-hb" type="number" min="1000" max="60000" value="5000" />
+        </div>
+        <div class="inline-row">
+          <div style="flex:1">
+            <label for="f-binit">Backoff min (s)</label>
+            <input id="f-binit" type="number" min="1" max="300" value="2" />
+          </div>
+          <div style="flex:1">
+            <label for="f-bmax">Backoff max (s)</label>
+            <input id="f-bmax" type="number" min="1" max="600" value="30" />
+          </div>
+          <div style="flex:1">
+            <label for="f-jitter">Jitter (0-1)</label>
+            <input id="f-jitter" type="number" step="0.05" min="0" max="1" value="0.2" />
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button type="button" onclick="closeModal()">Cancelar</button>
+        <button type="submit" class="primary">Guardar Perfil</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<script>
+let appState = { stations: [], profiles: [], interfaces: [], diagnostics: null, config_path: '' };
+let editingOriginalId = null;
+
+async function fetchState() {
+  const res = await fetch('/api/state');
+  appState = await res.json();
+  renderAll();
+}
+
+async function refreshInterfaces(notify) {
+  const res = await fetch('/api/interfaces');
+  const data = await res.json();
+  appState.interfaces = data.interfaces;
+  appState.diagnostics = data.diagnostics;
+  renderDiagnostics();
+  populateNicDropdown(document.getElementById('f-nic').value);
+  document.getElementById('stat-nics').textContent = appState.interfaces.length;
+  if (notify) renderStations();
+}
+
+async function fetchLogs() {
+  const station = document.getElementById('log-station-filter').value;
+  const level = document.getElementById('log-level-filter').value;
+  const qs = new URLSearchParams();
+  if (station) qs.set('station', station);
+  if (level) qs.set('level', level);
+  const res = await fetch('/api/logs?' + qs.toString());
+  const logs = await res.json();
+  renderLogs(logs);
+}
+
+function renderAll() {
+  document.getElementById('config-path-label').textContent = 'Config: ' + appState.config_path;
+  renderDiagnostics();
+  renderSummary();
+  renderStations();
+  updateLogStationFilter();
+  fetchLogs();
+}
+
+function renderDiagnostics() {
+  const banner = document.getElementById('l2-banner');
+  const d = appState.diagnostics;
+  if (!d || d.has_l2_capture_privilege) {
+    banner.classList.remove('visible');
+    banner.innerHTML = '';
+    return;
+  }
+  banner.classList.add('visible');
+  banner.innerHTML = `<strong>Aviso de Privilegios L2 (${escapeHtml(d.os)}):</strong> ${escapeHtml(d.summary)}` +
+    (d.remediation ? `<br/><code>${escapeHtml(d.remediation)}</code>` : '');
+}
+
+function renderSummary() {
+  const total = appState.stations.length;
+  let connected = 0, l2Tx = 0, l2Rx = 0, l3Sessions = 0, l3Tx = 0, l3Rx = 0;
+  for (const s of appState.stations) {
+    const st = stateName(s.state);
+    if (st === 'CONNECTED_IDLE' || st === 'TRAFFIC_ACTIVE') connected++;
+    l2Tx += s.telemetry.l2_frames_tx || 0;
+    l2Rx += s.telemetry.l2_frames_rx || 0;
+    l3Sessions += s.telemetry.l3_tcp_sessions_opened || 0;
+    l3Tx += s.telemetry.l3_tcp_frames_tx || 0;
+    l3Rx += s.telemetry.l3_tcp_frames_rx || 0;
+  }
+  document.getElementById('stat-connected').textContent = `${connected} / ${total}`;
+  document.getElementById('stat-l2').textContent = `${l2Tx} / ${l2Rx}`;
+  document.getElementById('stat-l3').textContent = `${l3Sessions} (${l3Tx} / ${l3Rx})`;
+  document.getElementById('stat-nics').textContent = appState.interfaces.length;
+}
+
+function stateName(stateObj) {
+  if (!stateObj) return 'DISCONNECTED';
+  return stateObj.state || 'DISCONNECTED';
+}
+
+function stateReason(stateObj) {
+  if (stateObj && stateObj.state === 'ERROR') return stateObj.reason || 'Error desconocido';
+  return null;
+}
+
+function parseEndpoint(remoteUrl) {
+  try {
+    const u = new URL(remoteUrl);
+    return `${u.hostname}:${u.port || 443}`;
+  } catch {
+    return remoteUrl;
+  }
+}
+
+function formatNicLabel(nicName) {
+  const found = appState.interfaces.find(i => i.name === nicName);
+  if (!found) return nicName;
+  const parts = [found.name];
+  if (found.description) parts.push(found.description);
+  if (found.mac_address) parts.push(found.mac_address);
+  return parts.join(' · ');
+}
+
+function formatDurationSince(isoTs) {
+  if (!isoTs) return '--';
+  const sec = Math.max(0, Math.floor((Date.now() - Date.parse(isoTs)) / 1000));
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+  if (h > 0) return `${h}h ${m}m ${s}s`;
+  if (m > 0) return `${m}m ${s}s`;
+  return `${s}s`;
+}
+
+function renderStations() {
+  const grid = document.getElementById('stations-grid');
+  if (appState.stations.length === 0) {
+    grid.innerHTML = `<div class="card"><div class="card-title">Sin estaciones configuradas</div><div class="card-sub">Pulsa "+ Nueva Estación" para añadir tu primera estación remota.</div></div>`;
+    return;
+  }
+
+  grid.innerHTML = appState.stations.map(s => {
+    const st = stateName(s.state);
+    const errReason = stateReason(s.state) || s.telemetry.last_error;
+    const isReconnecting = st === 'ERROR' && s.auto_connect;
+    let badgeClass = 'disconnected', badgeLabel = 'Disconnected', cardClass = '';
+    if (st === 'CONNECTING') { badgeClass = 'connecting'; badgeLabel = 'Connecting'; }
+    else if (st === 'CONNECTED_IDLE') { badgeClass = 'connected'; badgeLabel = 'Connected'; cardClass = 'active'; }
+    else if (st === 'TRAFFIC_ACTIVE') { badgeClass = 'connected'; badgeLabel = 'Traffic Active'; cardClass = 'active'; }
+    else if (isReconnecting) { badgeClass = 'reconnecting'; badgeLabel = `Reconnecting (#${s.telemetry.reconnect_attempts})`; cardClass = 'error'; }
+    else if (st === 'ERROR') { badgeClass = 'error'; badgeLabel = 'Error'; cardClass = 'error'; }
+
+    let primaryBtn = `<button class="primary sm" onclick="connectStation('${escapeAttr(s.id)}')">Conectar</button>`;
+    if (st === 'CONNECTING' || st === 'CONNECTED_IDLE' || st === 'TRAFFIC_ACTIVE') {
+      primaryBtn = `<button class="danger sm" onclick="disconnectStation('${escapeAttr(s.id)}')">Desconectar</button>`;
+    } else if (st === 'ERROR') {
+      primaryBtn = `<button class="primary sm" onclick="connectStation('${escapeAttr(s.id)}')">Reintentar</button>` +
+                   `<button class="sm" onclick="disconnectStation('${escapeAttr(s.id)}')">Detener</button>`;
+    }
+
+    return `
+      <article class="card ${cardClass}">
+        <div class="card-top">
+          <div>
+            <div class="card-title">${escapeHtml(s.name)} ${s.group ? `<span style="color:var(--muted);font-weight:500;font-size:12px">[${escapeHtml(s.group)}]</span>` : ''}</div>
+            <div class="card-sub">${escapeHtml(s.id)} · ${escapeHtml(parseEndpoint(s.remote_url))}</div>
+          </div>
+          <span class="badge ${badgeClass}">${escapeHtml(badgeLabel)}</span>
+        </div>
+
+        <div class="meta-grid">
+          <div style="grid-column:1/-1">
+            <div class="meta-k">Interfaz Local Asignada</div>
+            <div class="meta-v">${escapeHtml(formatNicLabel(s.nic_name))}</div>
+          </div>
+          <div>
+            <div class="meta-k">Tiempo de Conexión</div>
+            <div class="meta-v" data-uptime="${s.telemetry.connected_since || ''}">${formatDurationSince(s.telemetry.connected_since)}</div>
+          </div>
+          <div>
+            <div class="meta-k">Último Heartbeat</div>
+            <div class="meta-v" data-hb="${s.telemetry.last_heartbeat_at || ''}">${s.telemetry.last_heartbeat_at ? 'hace ' + formatDurationSince(s.telemetry.last_heartbeat_at) : '--'}</div>
+          </div>
+          <div>
+            <div class="meta-k">Tramas L2 (TX / RX · Anti-loop)</div>
+            <div class="meta-v">${s.telemetry.l2_frames_tx} / ${s.telemetry.l2_frames_rx} · ${s.telemetry.l2_anti_loop_suppressed}</div>
+          </div>
+          <div>
+            <div class="meta-k">L3 TCP (Puertos: ${escapeHtml((s.allowed_tcp_ports || []).join(', '))})</div>
+            <div class="meta-v">${s.telemetry.l3_tcp_sessions_opened} ses · ${s.telemetry.l3_tcp_frames_tx}/${s.telemetry.l3_tcp_frames_rx}</div>
+          </div>
+        </div>
+
+        ${errReason ? `<div class="err-box">${escapeHtml(errReason)}</div>` : ''}
+
+        <div class="card-actions">
+          <div class="btn-group">${primaryBtn}</div>
+          <div class="btn-group">
+            <button class="sm" onclick="openEditModal('${escapeAttr(s.id)}')">Editar</button>
+            <button class="sm" onclick="duplicateStation('${escapeAttr(s.id)}')">Duplicar</button>
+            <button class="sm danger" onclick="deleteStation('${escapeAttr(s.id)}')">Eliminar</button>
+          </div>
+        </div>
+      </article>
+    `;
+  }).join('');
+}
+
+function renderLogs(logs) {
+  document.getElementById('log-count').textContent = logs.length;
+  const body = document.getElementById('logs-body');
+  if (logs.length === 0) {
+    body.innerHTML = `<div style="color:var(--muted);padding:8px">Sin registros para el filtro seleccionado.</div>`;
+    return;
+  }
+  body.innerHTML = logs.slice().reverse().map(l => {
+    const t = new Date(l.ts).toLocaleTimeString();
+    return `<div class="log-row">
+      <span style="color:var(--muted)">${escapeHtml(t)}</span>
+      <span class="log-level-${escapeHtml(l.level)}">${escapeHtml(l.level)}</span>
+      <span style="color:#93c5fd">${escapeHtml(l.station_id || 'SYSTEM')}</span>
+      <span>${escapeHtml(l.message)}</span>
+    </div>`;
+  }).join('');
+}
+
+function updateLogStationFilter() {
+  const sel = document.getElementById('log-station-filter');
+  const current = sel.value;
+  const base = `<option value="ALL">Todas</option><option value="SYSTEM">Sistema</option>`;
+  const opts = appState.stations.map(s => `<option value="${escapeAttr(s.id)}">${escapeHtml(s.id)}</option>`).join('');
+  sel.innerHTML = base + opts;
+  sel.value = current || 'ALL';
+}
+
+function toggleLogs() {
+  const sec = document.getElementById('logs-section');
+  sec.classList.toggle('collapsed');
+  document.getElementById('logs-toggle-label').textContent = sec.classList.contains('collapsed') ? 'Mostrar ▸' : 'Ocultar ▾';
+}
+
+async function connectStation(id) {
+  await fetch(`/api/stations/${encodeURIComponent(id)}/connect`, { method: 'POST' });
+  await fetchState();
+}
+
+async function disconnectStation(id) {
+  await fetch(`/api/stations/${encodeURIComponent(id)}/disconnect`, { method: 'POST' });
+  await fetchState();
+}
+
+async function disconnectAll() {
+  await fetch('/api/disconnect-all', { method: 'POST' });
+  await fetchState();
+}
+
+async function duplicateStation(id) {
+  await fetch(`/api/stations/${encodeURIComponent(id)}/duplicate`, { method: 'POST' });
+  await fetchState();
+}
+
+async function deleteStation(id) {
+  if (!confirm(`¿Eliminar el perfil '${id}' de stations.json?`)) return;
+  await fetch(`/api/stations/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  await fetchState();
+}
+
+function populateNicDropdown(selected) {
+  const sel = document.getElementById('f-nic-select');
+  const opts = [`<option value="">-- Seleccionar adaptador detectado --</option>`];
+  for (const iface of appState.interfaces) {
+    const label = [iface.name, iface.description, iface.mac_address].filter(Boolean).join(' · ');
+    opts.push(`<option value="${escapeAttr(iface.name)}">${escapeHtml(label)}</option>`);
+  }
+  sel.innerHTML = opts.join('');
+  if (selected && appState.interfaces.some(i => i.name === selected)) {
+    sel.value = selected;
+  }
+}
+
+function syncNicInput() {
+  const v = document.getElementById('f-nic-select').value;
+  if (v) document.getElementById('f-nic').value = v;
+}
+
+function openCreateModal() {
+  editingOriginalId = null;
+  document.getElementById('modal-title').textContent = 'Nueva Estación Remota';
+  clearFormFeedback();
+  fillForm({
+    id: '', name: '', group: 'Production', enabled: true, auto_connect: false,
+    remote_host: '', remote_port: 443, remote_path: '/tunnel',
+    nic_name: appState.interfaces[0]?.name || '',
+    ca_cert_path: './certs/ca.crt', client_cert_path: './certs/client.crt', client_key_path: './certs/client.key',
+    allowed_tcp_ports_csv: '102', allowed_subnets_csv: '192.168.0.0/24',
+    heartbeat_interval_ms: 5000, reconnect_initial_secs: 2, reconnect_max_secs: 30, reconnect_jitter_ratio: 0.2
+  });
+  document.getElementById('profile-modal').classList.add('open');
+}
+
+function openEditModal(id) {
+  const profile = appState.profiles.find(p => p.id === id);
+  if (!profile) return;
+  editingOriginalId = id;
+  document.getElementById('modal-title').textContent = `Editar Perfil: ${id}`;
+  clearFormFeedback();
+  fillForm(profile);
+  document.getElementById('profile-modal').classList.add('open');
+}
+
+function closeModal() {
+  document.getElementById('profile-modal').classList.remove('open');
+}
+
+function clearFormFeedback() {
+  const errs = document.getElementById('form-errors');
+  errs.classList.remove('visible');
+  errs.innerHTML = '';
+  const tls = document.getElementById('tls-verify-result');
+  tls.className = 'tls-result';
+  tls.textContent = '';
+}
+
+function fillForm(p) {
+  document.getElementById('f-id').value = p.id || '';
+  document.getElementById('f-name').value = p.name || '';
+  document.getElementById('f-group').value = p.group || '';
+  document.getElementById('f-enabled').checked = p.enabled !== false;
+  document.getElementById('f-auto').checked = Boolean(p.auto_connect);
+  document.getElementById('f-host').value = p.remote_host || '';
+  document.getElementById('f-port').value = p.remote_port || 443;
+  document.getElementById('f-path').value = p.remote_path || '/tunnel';
+  document.getElementById('f-nic').value = p.nic_name || '';
+  populateNicDropdown(p.nic_name || '');
+  document.getElementById('f-ca').value = p.ca_cert_path || '';
+  document.getElementById('f-cert').value = p.client_cert_path || '';
+  document.getElementById('f-key').value = p.client_key_path || '';
+  document.getElementById('f-ports').value = p.allowed_tcp_ports_csv || '102';
+  document.getElementById('f-subnets').value = p.allowed_subnets_csv || '';
+  document.getElementById('f-hb').value = p.heartbeat_interval_ms || 5000;
+  document.getElementById('f-binit').value = p.reconnect_initial_secs || 2;
+  document.getElementById('f-bmax').value = p.reconnect_max_secs || 30;
+  document.getElementById('f-jitter').value = p.reconnect_jitter_ratio ?? 0.2;
+}
+
+function readFormPayload() {
+  return {
+    id: document.getElementById('f-id').value.trim(),
+    name: document.getElementById('f-name').value.trim(),
+    group: document.getElementById('f-group').value.trim() || null,
+    enabled: document.getElementById('f-enabled').checked,
+    auto_connect: document.getElementById('f-auto').checked,
+    remote_host: document.getElementById('f-host').value.trim(),
+    remote_port: Number(document.getElementById('f-port').value),
+    remote_path: document.getElementById('f-path').value.trim() || '/tunnel',
+    nic_name: document.getElementById('f-nic').value.trim(),
+    ca_cert_path: document.getElementById('f-ca').value.trim(),
+    client_cert_path: document.getElementById('f-cert').value.trim(),
+    client_key_path: document.getElementById('f-key').value.trim(),
+    allowed_tcp_ports_csv: document.getElementById('f-ports').value.trim(),
+    allowed_subnets_csv: document.getElementById('f-subnets').value.trim(),
+    heartbeat_interval_ms: Number(document.getElementById('f-hb').value),
+    reconnect_initial_secs: Number(document.getElementById('f-binit').value),
+    reconnect_max_secs: Number(document.getElementById('f-bmax').value),
+    reconnect_jitter_ratio: Number(document.getElementById('f-jitter').value),
+  };
+}
+
+async function verifyTlsBeforeSave() {
+  const box = document.getElementById('tls-verify-result');
+  box.className = 'tls-result';
+  box.textContent = 'Verificando certificados...';
+  const res = await fetch('/api/verify-tls', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      ca_cert_path: document.getElementById('f-ca').value.trim(),
+      client_cert_path: document.getElementById('f-cert').value.trim(),
+      client_key_path: document.getElementById('f-key').value.trim(),
+    })
+  });
+  const data = await res.json();
+  box.className = 'tls-result ' + (data.valid ? 'ok' : 'err');
+  box.textContent = data.message;
+}
+
+async function submitStationForm(ev) {
+  ev.preventDefault();
+  clearFormFeedback();
+  const payload = readFormPayload();
+  const url = editingOriginalId
+    ? `/api/stations/${encodeURIComponent(editingOriginalId)}`
+    : '/api/stations';
+  const method = editingOriginalId ? 'PUT' : 'POST';
+
+  const res = await fetch(url, {
+    method,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+
+  if (!res.ok) {
+    const err = await res.json();
+    const box = document.getElementById('form-errors');
+    box.classList.add('visible');
+    if (Array.isArray(err.errors)) {
+      box.innerHTML = err.errors.map(e => `<div>• <strong>${escapeHtml(e.field)}:</strong> ${escapeHtml(e.message)}</div>`).join('');
+    } else {
+      box.textContent = err.error || 'Error guardando el perfil.';
+    }
+    return;
+  }
+
+  closeModal();
+  await fetchState();
+}
+
+function connectEventStream() {
+  const sse = new EventSource('/api/events');
+  const dot = document.getElementById('sse-dot');
+  const text = document.getElementById('sse-text');
+
+  sse.onopen = () => {
+    dot.className = 'dot ok';
+    text.textContent = 'Tiempo real';
+  };
+  sse.onmessage = () => {
+    fetchState();
+  };
+  sse.onerror = () => {
+    dot.className = 'dot warn';
+    text.textContent = 'Reconectando UI...';
+  };
+}
+
+function escapeHtml(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+}
+function escapeAttr(s) { return escapeHtml(s); }
+
+// Tick uptime & last-heartbeat labels every second without polling the backend unnecessarily.
+setInterval(() => {
+  document.querySelectorAll('[data-uptime]').forEach(el => {
+    const ts = el.getAttribute('data-uptime');
+    if (ts) el.textContent = formatDurationSince(ts);
+  });
+  document.querySelectorAll('[data-hb]').forEach(el => {
+    const ts = el.getAttribute('data-hb');
+    if (ts) el.textContent = 'hace ' + formatDurationSince(ts);
+  });
+}, 1000);
+
+fetchState();
+connectEventStream();
+</script>
+</body>
+</html>
