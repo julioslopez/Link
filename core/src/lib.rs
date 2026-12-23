@@ -8,6 +8,7 @@ pub mod config;
 pub mod error;
 pub mod filter;
 pub mod l2;
+pub mod logging;
 pub mod state;
 pub mod state_machine;
 pub mod tls;
@@ -28,6 +29,10 @@ pub use l2::{
     AntiLoopTracker, BoxFuture, CaptureOptions, L2CaptureBackend, L2CaptureHandle, L2Error,
     MockL2Backend, MockL2Handle, MockWireEndpoint, NetworkInterfaceInfo,
     DEFAULT_ANTI_LOOP_CAPACITY, DEFAULT_ANTI_LOOP_WINDOW,
+};
+pub use logging::{
+    build_debug_subscriber, init_debug_logging, parse_log_level, redact_private_key_blocks,
+    to_tracing_level, DebugLogConfig, DualLogWriter,
 };
 pub use state::{
     AuditEvent, AuditEventType, IpcCommand, IpcResponse, ReconnectBackoff, StationState,

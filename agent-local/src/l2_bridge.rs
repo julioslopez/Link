@@ -173,6 +173,11 @@ async fn run_capture_to_tunnel_loop(
             metrics
                 .captured_suppressed_loop
                 .fetch_add(1, Ordering::Relaxed);
+            tracing::trace!(
+                station = %station_id,
+                len = frame.len(),
+                "L2 anti-loop suppressed recaptured injected frame"
+            );
             continue;
         }
 
@@ -180,10 +185,28 @@ async fn run_capture_to_tunnel_loop(
         //    and routes S7comm TCP 102 via L3 Hybrid TCP proxy rather than raw L2).
         match filter_rules.evaluate_frame(&frame) {
             L2FilterDecision::ForwardL2 => {}
-            L2FilterDecision::InterceptTcpProxy { .. } | L2FilterDecision::Drop(_) => {
+            L2FilterDecision::InterceptTcpProxy { dst_ip, dst_port } => {
                 metrics
                     .captured_dropped_filter
                     .fetch_add(1, Ordering::Relaxed);
+                tracing::trace!(
+                    station = %station_id,
+                    %dst_ip,
+                    dst_port,
+                    "L2 frame deferred to L3 Hybrid TCP proxy"
+                );
+                continue;
+            }
+            L2FilterDecision::Drop(reason) => {
+                metrics
+                    .captured_dropped_filter
+                    .fetch_add(1, Ordering::Relaxed);
+                tracing::trace!(
+                    station = %station_id,
+                    ?reason,
+                    len = frame.len(),
+                    "L2 frame dropped by station filter"
+                );
                 continue;
             }
         }

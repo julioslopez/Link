@@ -21,6 +21,7 @@ use tokio_rustls::client::TlsStream;
 use tokio_rustls::TlsConnector;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::WebSocketStream;
+use tracing::{debug, warn};
 use url::Url;
 
 /// Default timeout for establishing TCP + TLS 1.3 mTLS + WebSocket upgrade.
@@ -180,10 +181,20 @@ where
         let port = parsed.port_or_known_default().unwrap_or(443);
         let target = format!("{host}:{port}");
 
+        debug!(
+            station = %profile.id,
+            remote_url = %profile.remote_url,
+            target = %target,
+            "initiating isolated mTLS WSS connection"
+        );
+
         // Build an isolated TLS 1.3 mTLS ClientConfig strictly for this station.
         let client_config = self
             .tls_provider
-            .build_station_client_config(&profile.auth)?;
+            .build_station_client_config(&profile.auth)
+            .inspect_err(|err| {
+                warn!(station = %profile.id, %err, "isolated mTLS credential loading failed");
+            })?;
         let server_name = parse_server_name(&host)?;
 
         let tcp_stream = tokio::time::timeout(self.connect_timeout, TcpStream::connect(&target))
@@ -192,9 +203,12 @@ where
                 target: target.clone(),
                 timeout: self.connect_timeout,
             })?
-            .map_err(|source| TransportError::TcpConnect {
-                target: target.clone(),
-                source,
+            .map_err(|source| {
+                warn!(station = %profile.id, %target, %source, "TCP connect failed");
+                TransportError::TcpConnect {
+                    target: target.clone(),
+                    source,
+                }
             })?;
 
         // Section 4.1: Disable Nagle's Algorithm on all WebSocket TCP sockets.
@@ -215,7 +229,13 @@ where
             target: target.clone(),
             timeout: self.connect_timeout,
         })?
-        .map_err(|io_err| TransportError::Tls(classify_tls_io_error(&io_err, &host)))?;
+        .map_err(|io_err| {
+            let classified = classify_tls_io_error(&io_err, &host);
+            warn!(station = %profile.id, %host, %classified, "TLS 1.3 mTLS handshake failed");
+            TransportError::Tls(classified)
+        })?;
+
+        debug!(station = %profile.id, %target, "TLS 1.3 mTLS handshake established; upgrading WebSocket");
 
         // Upgrade TLS 1.3 stream to WebSocket. In TLS 1.3, server-side client-cert alerts
         // (e.g. UnknownCA / BadCertificate) often surface on the first post-handshake read here.
@@ -228,8 +248,13 @@ where
             target,
             timeout: self.connect_timeout,
         })?
-        .map_err(|err| map_ws_error(err, &host))?;
+        .map_err(|err| {
+            let mapped = map_ws_error(err, &host);
+            warn!(station = %profile.id, %host, %mapped, "WebSocket upgrade failed");
+            mapped
+        })?;
 
+        debug!(station = %profile.id, "WSS tunnel transport ready");
         Ok(WssTlsTransport::new(ws_stream, host))
     }
 }

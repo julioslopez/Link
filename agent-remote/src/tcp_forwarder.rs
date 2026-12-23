@@ -1,30 +1,23 @@
 //! Cloud-side TCP forwarder (`RemoteTcpForwarder`) exposing a local TCP port inside
 //! the cloud VM (e.g. port 102 for TIA Portal / S7comm) and tunneling each accepted
-//! client connection over `TCP_OPEN` / `TCP_DATA` / `TCP_CLOSE` to a connected station.
+//! client connection over `TCP_OPEN` / `TCP_DATA` / `TCP_CLOSE` to a connected station
+//! using lossless per-session backpressure channels.
 
-use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Arc;
 
 use bytes::Bytes;
 use plc_bridge_proto::{MsgType, TcpCloseReason, TcpOpenRequest, TunnelFrame};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, RwLock};
+use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 
 use crate::server::{RemoteServerError, RemoteServerHandle};
 
 const CLOUD_READ_CHUNK_BYTES: usize = 16 * 1024;
-const STREAM_CHANNEL_CAPACITY: usize = 64;
-
-enum InboundStreamEvent {
-    Data(Bytes),
-    Close(Option<TcpCloseReason>),
-}
+const STREAM_CHANNEL_CAPACITY: usize = 128;
 
 /// Handle to a running [`RemoteTcpForwarder`] listener in `agent-remote`.
 pub struct RemoteTcpForwarderHandle {
@@ -59,50 +52,12 @@ pub async fn spawn_remote_tcp_forwarder(
 
     let station_id = station_id.into();
     let target_plc_ip = target_plc_ip.into();
-    let next_tcp_session = Arc::new(AtomicU32::new(10_000));
-    let active_streams: Arc<RwLock<HashMap<u32, mpsc::Sender<InboundStreamEvent>>>> =
-        Arc::new(RwLock::new(HashMap::new()));
-
-    // Demux inbound TCP_DATA / TCP_CLOSE frames from the station to active cloud TCP sockets.
-    let mut inbound_rx = server.subscribe_inbound_frames();
-    let demux_station = station_id.clone();
-    let demux_streams = Arc::clone(&active_streams);
-    let demux_shutdown = shutdown.clone();
-    let demux_task = tokio::spawn(async move {
-        loop {
-            let item = tokio::select! {
-                _ = demux_shutdown.cancelled() => break,
-                res = inbound_rx.recv() => match res {
-                    Ok(pair) => pair,
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(_) => break,
-                }
-            };
-
-            let (src_station, frame) = item;
-            if src_station != demux_station {
-                continue;
-            }
-
-            let sid = frame.header.session_id;
-            match frame.header.msg_type {
-                MsgType::TcpData => {
-                    let tx_opt = { demux_streams.read().await.get(&sid).cloned() };
-                    if let Some(tx) = tx_opt {
-                        let _ = tx.send(InboundStreamEvent::Data(frame.payload)).await;
-                    }
-                }
-                MsgType::TcpClose => {
-                    let reason = frame.parse_tcp_close_reason().ok().flatten();
-                    let tx_opt = { demux_streams.write().await.remove(&sid) };
-                    if let Some(tx) = tx_opt {
-                        let _ = tx.send(InboundStreamEvent::Close(reason)).await;
-                    }
-                }
-                _ => {}
-            }
-        }
-    });
+    info!(
+        %local_addr,
+        station = %station_id,
+        target = %format!("{target_plc_ip}:{target_plc_port}"),
+        "cloud TCP forwarder listening"
+    );
 
     let accept_shutdown = shutdown.clone();
     let task = tokio::spawn(async move {
@@ -115,11 +70,11 @@ pub async fn spawn_remote_tcp_forwarder(
 
             match accept_res {
                 Ok((stream, peer)) => {
-                    let sid = next_tcp_session.fetch_add(1, Ordering::Relaxed);
+                    // Allocate server-wide unique TCP SessionID to avoid collisions across forwarders.
+                    let sid = server.allocate_tcp_session_id();
                     let conn_server = server.clone();
                     let conn_station = station_id.clone();
                     let conn_ip = target_plc_ip.clone();
-                    let conn_streams = Arc::clone(&active_streams);
                     let conn_shutdown = accept_shutdown.child_token();
 
                     conn_tasks.retain(|h| !h.is_finished());
@@ -132,7 +87,6 @@ pub async fn spawn_remote_tcp_forwarder(
                             conn_station,
                             conn_ip,
                             target_plc_port,
-                            conn_streams,
                             conn_shutdown,
                         )
                         .await;
@@ -147,7 +101,6 @@ pub async fn spawn_remote_tcp_forwarder(
         for h in conn_tasks {
             let _ = h.await;
         }
-        demux_task.abort();
     });
 
     Ok(RemoteTcpForwarderHandle {
@@ -166,23 +119,33 @@ async fn handle_cloud_tcp_client(
     station_id: String,
     target_plc_ip: String,
     target_plc_port: u16,
-    active_streams: Arc<RwLock<HashMap<u32, mpsc::Sender<InboundStreamEvent>>>>,
     shutdown: CancellationToken,
 ) {
     let _ = stream.set_nodelay(true);
 
-    let (ev_tx, mut ev_rx) = mpsc::channel::<InboundStreamEvent>(STREAM_CHANNEL_CAPACITY);
-    active_streams.write().await.insert(session_id, ev_tx);
+    // Register lossless per-session channel directly on RemoteServerHandle BEFORE sending TCP_OPEN.
+    let (frame_tx, mut frame_rx) = mpsc::channel::<TunnelFrame>(STREAM_CHANNEL_CAPACITY);
+    server
+        .register_tcp_stream(station_id.clone(), session_id, frame_tx)
+        .await;
 
-    // Send TCP_OPEN { ip, port } through the station's mTLS tunnel
     let open_req = TcpOpenRequest::new(&target_plc_ip, target_plc_port);
     let Ok(open_frame) = TunnelFrame::tcp_open(session_id, &open_req) else {
-        active_streams.write().await.remove(&session_id);
+        server.unregister_tcp_stream(&station_id, session_id).await;
         return;
     };
+
+    debug!(
+        %peer,
+        station = %station_id,
+        session_id,
+        target = %format!("{target_plc_ip}:{target_plc_port}"),
+        "sending TCP_OPEN through mTLS tunnel"
+    );
+
     if !server.send_to_station(&station_id, open_frame).await {
-        debug!(%peer, %station_id, "cannot open TCP proxy: station not connected");
-        active_streams.write().await.remove(&session_id);
+        warn!(%peer, station = %station_id, session_id, "cannot open TCP proxy: station not connected");
+        server.unregister_tcp_stream(&station_id, session_id).await;
         return;
     }
 
@@ -190,36 +153,40 @@ async fn handle_cloud_tcp_client(
     let writer_cancel = shutdown.child_token();
     let reader_cancel = writer_cancel.clone();
 
+    let writer_station = station_id.clone();
     let writer_task = tokio::spawn(async move {
         loop {
-            let ev = tokio::select! {
+            let frame = tokio::select! {
                 _ = writer_cancel.cancelled() => break,
-                next = ev_rx.recv() => match next {
-                    Some(e) => e,
+                next = frame_rx.recv() => match next {
+                    Some(f) => f,
                     None => break,
                 }
             };
 
-            match ev {
-                InboundStreamEvent::Data(bytes) => {
-                    if writer.write_all(&bytes).await.is_err() {
+            match frame.header.msg_type {
+                MsgType::TcpData => {
+                    if let Err(err) = writer.write_all(&frame.payload).await {
+                        debug!(station = %writer_station, session_id, %err, "cloud TCP write failed");
                         writer_cancel.cancel();
                         break;
                     }
                 }
-                InboundStreamEvent::Close(reason) => {
+                MsgType::TcpClose => {
+                    let reason = frame.parse_tcp_close_reason().ok().flatten();
+                    debug!(station = %writer_station, session_id, ?reason, "received TCP_CLOSE from station");
                     match reason {
                         None | Some(TcpCloseReason::Normal) => {
                             let _ = writer.shutdown().await;
                         }
                         Some(_) => {
-                            // Immediate teardown on ConnectFailed / PolicyDenied / Timeout / Reset
                             drop(writer);
                             writer_cancel.cancel();
                         }
                     }
                     break;
                 }
+                _ => {}
             }
         }
     });
@@ -233,6 +200,7 @@ async fn handle_cloud_tcp_client(
 
         match read_res {
             Ok(0) => {
+                debug!(station = %station_id, session_id, "cloud client closed write half (FIN)");
                 let _ = server
                     .send_to_station(
                         &station_id,
@@ -246,11 +214,13 @@ async fn handle_cloud_tcp_client(
                     TunnelFrame::tcp_data(session_id, Bytes::copy_from_slice(&buf[..n]))
                 {
                     if !server.send_to_station(&station_id, frame).await {
+                        warn!(station = %station_id, session_id, "failed forwarding cloud TCP_DATA to station");
                         break;
                     }
                 }
             }
-            Err(_) => {
+            Err(err) => {
+                debug!(station = %station_id, session_id, %err, "cloud client TCP read error");
                 let _ = server
                     .send_to_station(
                         &station_id,
@@ -263,5 +233,5 @@ async fn handle_cloud_tcp_client(
     }
 
     let _ = writer_task.await;
-    active_streams.write().await.remove(&session_id);
+    server.unregister_tcp_stream(&station_id, session_id).await;
 }

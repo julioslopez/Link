@@ -3,8 +3,8 @@
 //! Handles multiple concurrent station connections with `TCP_NODELAY = true`,
 //! validates binary frames using `TunnelCodec`, processes `CONTROL_AUTH` handshakes
 //! and `KEEP_ALIVE` heartbeats, enforces session timeouts, bridges optional TAP
-//! Layer 2 devices, and exposes station-scoped outbound/inbound frame channels
-//! for [`crate::tcp_forwarder::spawn_remote_tcp_forwarder`].
+//! Layer 2 devices, and provides lossless per-session TCP stream routing with
+//! true backpressure for [`crate::tcp_forwarder::spawn_remote_tcp_forwarder`].
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -15,7 +15,8 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use plc_bridge_core::{AntiLoopTracker, L2CaptureHandle, TlsError, TunnelCodec};
 use plc_bridge_proto::{
-    Capability, ControlAuthMessage, MsgType, ProtoError, TunnelFrame, KEEP_ALIVE_INTERVAL_MS,
+    Capability, ControlAuthMessage, MsgType, ProtoError, TcpCloseReason, TunnelFrame,
+    KEEP_ALIVE_INTERVAL_MS,
 };
 use rustls::ServerConfig;
 use thiserror::Error;
@@ -25,7 +26,7 @@ use tokio::task::JoinHandle;
 use tokio_rustls::TlsAcceptor;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, info, warn};
+use tracing::{debug, info, trace, warn};
 
 /// Default server-side inactivity timeout (3x the 5000ms keep-alive interval).
 pub const DEFAULT_SERVER_SESSION_TIMEOUT: Duration =
@@ -99,9 +100,15 @@ pub struct ConnectedStation {
 
 struct ServerMetrics {
     clients: RwLock<HashMap<u32, ConnectedStation>>,
-    station_senders: RwLock<HashMap<String, mpsc::Sender<TunnelFrame>>>,
+    /// Maps `station_id -> (tunnel_session_id, outbound_tx)` so rapid reconnects
+    /// cannot have their sender evicted by a slower closing predecessor.
+    station_senders: RwLock<HashMap<String, (u32, mpsc::Sender<TunnelFrame>)>>,
+    /// Lossless per-session bounded channels for `TCP_DATA` and `TCP_CLOSE` delivery
+    /// with true backpressure (prevents broadcast lag corruption under large downloads).
+    tcp_stream_sinks: RwLock<HashMap<(String, u32), mpsc::Sender<TunnelFrame>>>,
     inbound_frames: broadcast::Sender<(String, TunnelFrame)>,
     next_session_id: AtomicU32,
+    next_tcp_session_id: AtomicU32,
     rejected_tls_handshakes: AtomicU64,
     total_keep_alives: AtomicU64,
     total_data_frames: AtomicU64,
@@ -109,12 +116,14 @@ struct ServerMetrics {
 
 impl ServerMetrics {
     fn new() -> Self {
-        let (inbound_frames, _) = broadcast::channel(512);
+        let (inbound_frames, _) = broadcast::channel(1024);
         Self {
             clients: RwLock::new(HashMap::new()),
             station_senders: RwLock::new(HashMap::new()),
+            tcp_stream_sinks: RwLock::new(HashMap::new()),
             inbound_frames,
             next_session_id: AtomicU32::new(1),
+            next_tcp_session_id: AtomicU32::new(10_000),
             rejected_tls_handshakes: AtomicU64::new(0),
             total_keep_alives: AtomicU64::new(0),
             total_data_frames: AtomicU64::new(0),
@@ -159,31 +168,45 @@ impl RemoteTunnelServer {
             let tap_metrics = Arc::clone(&metrics);
             let tap_loop_guard = Arc::clone(&tap_anti_loop);
             tokio::spawn(async move {
+                info!(tap = tap.interface_name(), "agent-remote TAP capture loop started");
                 loop {
                     let frame = tokio::select! {
                         _ = tap_shutdown.cancelled() => break,
                         res = tap.read_frame() => match res {
                             Ok(bytes) => bytes,
-                            Err(_) => break,
+                            Err(err) => {
+                                debug!(tap = tap.interface_name(), %err, "TAP read_frame stopped");
+                                break;
+                            }
                         }
                     };
                     if tap_loop_guard.should_suppress_captured(&frame) {
+                        trace!(len = frame.len(), "TAP anti-loop suppressed echoed frame");
                         continue;
                     }
+                    let ethertype = extract_ethertype(&frame);
                     let Ok(tunnel_frame) = TunnelFrame::l2_frame(0, frame) else {
                         continue;
                     };
-                    let senders: Vec<mpsc::Sender<TunnelFrame>> = {
+                    let senders: Vec<(String, mpsc::Sender<TunnelFrame>)> = {
                         tap_metrics
                             .station_senders
                             .read()
                             .await
-                            .values()
-                            .cloned()
+                            .iter()
+                            .map(|(id, (_, tx))| (id.clone(), tx.clone()))
                             .collect()
                     };
-                    for tx in senders {
-                        let _ = tx.try_send(tunnel_frame.clone());
+                    for (station_id, tx) in senders {
+                        trace!(
+                            station = %station_id,
+                            ethertype = format_args!("0x{:04X}", ethertype),
+                            len = tunnel_frame.payload.len(),
+                            "forwarding TAP L2 frame to station tunnel"
+                        );
+                        if tx.try_send(tunnel_frame.clone()).is_err() {
+                            warn!(station = %station_id, "outbound station queue full; dropped TAP L2 frame");
+                        }
                     }
                 }
             })
@@ -206,6 +229,7 @@ impl RemoteTunnelServer {
                     accept_res = self.listener.accept() => {
                         match accept_res {
                             Ok((tcp_stream, peer_addr)) => {
+                                debug!(%peer_addr, "accepted inbound TCP connection");
                                 let conn_acceptor = acceptor.clone();
                                 let conn_shutdown = loop_shutdown.child_token();
                                 let conn_metrics = Arc::clone(&loop_metrics);
@@ -256,7 +280,7 @@ impl RemoteTunnelServer {
 }
 
 /// Cloneable handle to a running [`RemoteTunnelServer`], providing runtime inspection,
-/// station-scoped frame dispatch, inbound frame subscription, and clean shutdown.
+/// station-scoped frame dispatch, lossless TCP stream registration, and clean shutdown.
 #[derive(Clone)]
 pub struct RemoteServerHandle {
     local_addr: SocketAddr,
@@ -275,6 +299,38 @@ impl RemoteServerHandle {
         format!("wss://{}:{}/tunnel", host, self.local_addr.port())
     }
 
+    /// Allocates a server-wide unique `SessionID` for multiplexed L3 TCP proxy streams
+    /// so multiple [`crate::tcp_forwarder::spawn_remote_tcp_forwarder`] instances never collide.
+    pub fn allocate_tcp_session_id(&self) -> u32 {
+        self.metrics
+            .next_tcp_session_id
+            .fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Registers a lossless per-session channel receiving `TCP_DATA` / `TCP_CLOSE` frames
+    /// for `(station_id, session_id)` with true backpressure.
+    pub async fn register_tcp_stream(
+        &self,
+        station_id: String,
+        session_id: u32,
+        tx: mpsc::Sender<TunnelFrame>,
+    ) {
+        self.metrics
+            .tcp_stream_sinks
+            .write()
+            .await
+            .insert((station_id, session_id), tx);
+    }
+
+    /// Unregisters a previously registered per-session TCP stream channel.
+    pub async fn unregister_tcp_stream(&self, station_id: &str, session_id: u32) {
+        self.metrics
+            .tcp_stream_sinks
+            .write()
+            .await
+            .remove(&(station_id.to_string(), session_id));
+    }
+
     /// Returns a snapshot of all currently authenticated stations.
     pub async fn connected_stations(&self) -> Vec<ConnectedStation> {
         self.metrics.clients.read().await.values().cloned().collect()
@@ -283,7 +339,14 @@ impl RemoteServerHandle {
     /// Sends a [`TunnelFrame`] directly to a connected station identified by `station_id`.
     /// Returns `false` if the station is not currently connected.
     pub async fn send_to_station(&self, station_id: &str, frame: TunnelFrame) -> bool {
-        let tx_opt = { self.metrics.station_senders.read().await.get(station_id).cloned() };
+        let tx_opt = {
+            self.metrics
+                .station_senders
+                .read()
+                .await
+                .get(station_id)
+                .map(|(_, tx)| tx.clone())
+        };
         match tx_opt {
             Some(tx) => tx.send(frame).await.is_ok(),
             None => false,
@@ -342,12 +405,15 @@ async fn handle_connection(
         _ = shutdown.cancelled() => return,
         res = acceptor.accept(tcp_stream) => res,
     } {
-        Ok(stream) => stream,
+        Ok(stream) => {
+            debug!(%peer_addr, "TLS 1.3 mTLS handshake succeeded");
+            stream
+        }
         Err(err) => {
             metrics
                 .rejected_tls_handshakes
                 .fetch_add(1, Ordering::Relaxed);
-            debug!(%peer_addr, %err, "mTLS handshake rejected");
+            warn!(%peer_addr, %err, "mTLS handshake rejected by server");
             return;
         }
     };
@@ -356,20 +422,24 @@ async fn handle_connection(
         _ = shutdown.cancelled() => return,
         res = tokio_tungstenite::accept_async(tls_stream) => res,
     } {
-        Ok(ws) => ws,
+        Ok(ws) => {
+            debug!(%peer_addr, "WebSocket upgrade succeeded");
+            ws
+        }
         Err(err) => {
-            debug!(%peer_addr, %err, "WebSocket upgrade failed");
+            warn!(%peer_addr, %err, "WebSocket upgrade failed");
             return;
         }
     };
 
     let codec = TunnelCodec::default();
     let mut authenticated_session: Option<(u32, String)> = None;
-    let (out_tx, mut out_rx) = mpsc::channel::<TunnelFrame>(256);
+    let (out_tx, mut out_rx) = mpsc::channel::<TunnelFrame>(512);
 
     loop {
         tokio::select! {
             _ = shutdown.cancelled() => {
+                debug!(%peer_addr, "closing station WebSocket due to server shutdown");
                 let _ = ws.close(None).await;
                 break;
             }
@@ -378,7 +448,8 @@ async fn handle_connection(
                     break;
                 };
                 if let Ok(bytes) = codec.encode_message(&frame) {
-                    if ws.send(Message::Binary(bytes)).await.is_err() {
+                    if let Err(err) = ws.send(Message::Binary(bytes)).await {
+                        debug!(%peer_addr, %err, "failed sending binary frame to station");
                         break;
                     }
                 }
@@ -390,9 +461,12 @@ async fn handle_connection(
                         debug!(%peer_addr, %err, "WebSocket read error");
                         break;
                     }
-                    Ok(None) => break,
+                    Ok(None) => {
+                        debug!(%peer_addr, "station WebSocket stream closed by peer");
+                        break;
+                    }
                     Err(_) => {
-                        debug!(%peer_addr, "session timed out waiting for client frame");
+                        warn!(%peer_addr, timeout = ?config.session_timeout, "session timed out waiting for client frame");
                         let _ = ws.close(None).await;
                         break;
                     }
@@ -448,6 +522,14 @@ async fn handle_connection(
                                         break;
                                     }
 
+                                    info!(
+                                        %peer_addr,
+                                        station = %station_id,
+                                        session_id,
+                                        nic = %metadata.nic_name,
+                                        "station authenticated via CONTROL_AUTH"
+                                    );
+
                                     let info = ConnectedStation {
                                         session_id,
                                         station_id: station_id.clone(),
@@ -462,9 +544,10 @@ async fn handle_connection(
                                         .station_senders
                                         .write()
                                         .await
-                                        .insert(station_id, out_tx.clone());
+                                        .insert(station_id, (session_id, out_tx.clone()));
                                 }
                                 Ok(_) | Err(_) => {
+                                    warn!(%peer_addr, "rejected invalid CONTROL_AUTH message");
                                     let nack = ControlAuthMessage::Nack {
                                         code: 401,
                                         reason: "expected CONTROL_AUTH handshake".into(),
@@ -478,10 +561,10 @@ async fn handle_connection(
                                 }
                             },
                             MsgType::KeepAlive => {
-                                let Some((session_id, _)) = authenticated_session.as_ref() else {
+                                let Some((session_id, ref station_id)) = authenticated_session else {
                                     break;
                                 };
-                                let session_id = *session_id;
+                                trace!(station = %station_id, session_id, "received KEEP_ALIVE");
                                 metrics.total_keep_alives.fetch_add(1, Ordering::Relaxed);
                                 if let Some(client) = metrics.clients.write().await.get_mut(&session_id) {
                                     client.keep_alives_received += 1;
@@ -504,17 +587,47 @@ async fn handle_connection(
                                     client.data_frames_received += 1;
                                 }
 
-                                // Notify any cloud-side subscribers (e.g. RemoteTcpForwarder or tests).
+                                // Lossless per-session TCP routing with real backpressure.
+                                if matches!(frame.header.msg_type, MsgType::TcpData | MsgType::TcpClose) {
+                                    let stream_sid = frame.header.session_id;
+                                    let sink_opt = if frame.header.msg_type == MsgType::TcpClose {
+                                        metrics
+                                            .tcp_stream_sinks
+                                            .write()
+                                            .await
+                                            .remove(&(station_id.clone(), stream_sid))
+                                    } else {
+                                        metrics
+                                            .tcp_stream_sinks
+                                            .read()
+                                            .await
+                                            .get(&(station_id.clone(), stream_sid))
+                                            .cloned()
+                                    };
+
+                                    if let Some(sink) = sink_opt {
+                                        let _ = sink.send(frame.clone()).await;
+                                    }
+                                }
+
+                                // Notify any cloud-side observers (e.g. tests or monitors).
                                 let _ = metrics
                                     .inbound_frames
                                     .send((station_id.clone(), frame.clone()));
 
                                 // Inject L2 frames onto optional TAP virtual NIC with anti-loop guard.
                                 if frame.header.msg_type == MsgType::L2Frame {
+                                    let et = extract_ethertype(&frame.payload);
+                                    trace!(
+                                        station = %station_id,
+                                        ethertype = format_args!("0x{:04X}", et),
+                                        len = frame.payload.len(),
+                                        "received L2_FRAME from station"
+                                    );
                                     if let Some(ref tap) = config.tap_device {
                                         tap_anti_loop.record_injected(&frame.payload);
                                         if let Err(err) = tap.inject_frame(&frame.payload).await {
-                                            warn!(%peer_addr, %err, "TAP inject_frame failed");
+                                            warn!(%peer_addr, station = %station_id, %err, "TAP inject_frame failed");
                                         }
                                     }
                                 }
@@ -550,7 +663,50 @@ async fn handle_connection(
     }
 
     if let Some((session_id, station_id)) = authenticated_session {
+        info!(%peer_addr, station = %station_id, session_id, "station disconnected from agent-remote");
         metrics.clients.write().await.remove(&session_id);
-        metrics.station_senders.write().await.remove(&station_id);
+
+        // Guard against reconnect race: only evict sender if it still belongs to this session_id.
+        let mut evicted_current = false;
+        {
+            let mut senders = metrics.station_senders.write().await;
+            if let Some((current_sid, _)) = senders.get(&station_id) {
+                if *current_sid == session_id {
+                    senders.remove(&station_id);
+                    evicted_current = true;
+                }
+            }
+        }
+
+        // Notify any active cloud-side TCP forwarder streams that this station dropped.
+        if evicted_current {
+            let orphaned: Vec<(u32, mpsc::Sender<TunnelFrame>)> = {
+                let mut sinks = metrics.tcp_stream_sinks.write().await;
+                let keys: Vec<(String, u32)> = sinks
+                    .keys()
+                    .filter(|(st, _)| st == &station_id)
+                    .cloned()
+                    .collect();
+                keys.into_iter()
+                    .filter_map(|k| sinks.remove(&k).map(|tx| (k.1, tx)))
+                    .collect()
+            };
+            for (stream_sid, tx) in orphaned {
+                let _ = tx
+                    .send(TunnelFrame::tcp_close(
+                        stream_sid,
+                        Some(TcpCloseReason::RemoteReset),
+                    ))
+                    .await;
+            }
+        }
+    }
+}
+
+fn extract_ethertype(frame: &[u8]) -> u16 {
+    if frame.len() >= 14 {
+        u16::from_be_bytes([frame[12], frame[13]])
+    } else {
+        0
     }
 }

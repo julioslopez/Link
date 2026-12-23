@@ -13,7 +13,9 @@ use std::sync::Arc;
 
 use agent_local::{PcapL2Backend, WorkerConfig};
 use cli_ui::{send_ipc_command, spawn_ui_server, UiController};
-use plc_bridge_core::{IpcCommand, L2CaptureBackend};
+use plc_bridge_core::{
+    init_debug_logging, parse_log_level, DebugLogConfig, IpcCommand, L2CaptureBackend, LogLevel,
+};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -35,6 +37,8 @@ async fn run_gui_mode(args: &[String]) -> Result<(), Box<dyn std::error::Error>>
     let mut config_path = PathBuf::from("./config-examples/stations.json");
     let mut bind_addr: SocketAddr = "127.0.0.1:8787".parse()?;
     let mut l3_only = false;
+    let mut log_level = LogLevel::Info;
+    let mut log_file: Option<PathBuf> = None;
 
     let mut i = if args.first().map(String::as_str) == Some("gui") {
         1
@@ -51,6 +55,14 @@ async fn run_gui_mode(args: &[String]) -> Result<(), Box<dyn std::error::Error>>
                 bind_addr = args[i + 1].parse()?;
                 i += 2;
             }
+            "--log-level" if i + 1 < args.len() => {
+                log_level = parse_log_level(&args[i + 1])?;
+                i += 2;
+            }
+            "--log-file" if i + 1 < args.len() => {
+                log_file = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
             "--l3-only" => {
                 l3_only = true;
                 i += 1;
@@ -63,6 +75,12 @@ async fn run_gui_mode(args: &[String]) -> Result<(), Box<dyn std::error::Error>>
         }
     }
 
+    let mut log_cfg = DebugLogConfig::new("cli-ui", log_level);
+    if let Some(ref path) = log_file {
+        log_cfg = log_cfg.with_log_file(path);
+    }
+    init_debug_logging(&log_cfg)?;
+
     let l2_backend: Arc<dyn L2CaptureBackend> = Arc::new(PcapL2Backend::new());
     let controller = UiController::from_file(
         &config_path,
@@ -73,10 +91,12 @@ async fn run_gui_mode(args: &[String]) -> Result<(), Box<dyn std::error::Error>>
 
     let server = spawn_ui_server(bind_addr, Arc::clone(&controller)).await?;
     println!(
-        "PLC Cloud Bridge UI v{} running at {}\nConfig: {}\nPress Ctrl+C to cleanly disconnect all active tunnels and exit.",
+        "PLC Cloud Bridge UI v{} running at {}\nConfig: {}\nLog: level={:?}, file={:?}\nPress Ctrl+C to cleanly disconnect all active tunnels and exit.",
         env!("CARGO_PKG_VERSION"),
         server.url(),
-        config_path.display()
+        config_path.display(),
+        log_level,
+        log_file
     );
 
     tokio::signal::ctrl_c().await?;
@@ -131,7 +151,7 @@ fn print_usage() {
     println!(
         "PLC Cloud Bridge UI & IPC CLI v{}\n\n\
          USAGE:\n\
-           cli-ui [gui] [--config <stations.json>] [--bind 127.0.0.1:8787] [--l3-only]\n\
+           cli-ui [gui] [--config <stations.json>] [--bind 127.0.0.1:8787] [--l3-only] [--log-level <trace|debug|info|warn|error>] [--log-file <path>]\n\
            cli-ui ipc [--socket <path>] <list | connect <id> | disconnect <id> | disconnect-all>",
         env!("CARGO_PKG_VERSION")
     );

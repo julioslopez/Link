@@ -68,33 +68,42 @@ cargo test --workspace
 
 ---
 
-## Guía rápida de arranque
+## Guía rápida de arranque y logs de depuración
 
-### 1. Arrancar el servidor remoto (VM en la nube)
+### 1. Arrancar el servidor remoto (VM en la nube) con log de depuración
 ```bash
-cargo run -p agent-remote -- 0.0.0.0:443 ./certs/server.crt ./certs/server.key ./certs/ca.crt
+cargo run -p agent-remote -- 0.0.0.0:443 ./certs/server.crt ./certs/server.key ./certs/ca.crt \
+  --log-level debug --log-file ./remote-debug.log
+# Opcional: adjuntar adaptador TAP virtual de Linux (--tap tap0)
 ```
 
-### 2. Arrancar la interfaz gráfica local (`cli-ui`)
+### 2. Arrancar la interfaz gráfica local (`cli-ui`) con log de depuración
 ```bash
 # Modo completo con captura L2 (requiere CAP_NET_RAW / Npcap)
-cargo run -p cli-ui -- gui --config ./config-examples/stations.json --bind 127.0.0.1:8787
+cargo run -p cli-ui -- gui --config ./config-examples/stations.json --bind 127.0.0.1:8787 \
+  --log-level debug --log-file ./ui-debug.log
 
 # Modo L3/mTLS sin privilegios de captura L2 (útil para desarrollo rápido)
 cargo run -p cli-ui -- gui --config ./config-examples/stations.json --bind 127.0.0.1:8787 --l3-only
 ```
 Abre en tu navegador local **`http://127.0.0.1:8787`** para gestionar las estaciones en tiempo real.
 
-### 3. Modo daemon privilegiado + cliente IPC desacoplado (opcional)
+### 3. Modo daemon privilegiado (`agent-local`) + cliente IPC desacoplado
 ```bash
-# Terminal 1 (daemon privilegiado con IPC Unix Socket / Named Pipe)
-cargo run -p agent-local -- ./config-examples/stations.json
+# Terminal 1 (daemon privilegiado con IPC Unix Socket / Named Pipe y log de depuración)
+cargo run -p agent-local -- ./config-examples/stations.json \
+  --log-level debug --log-file ./local-debug.log
 
 # Terminal 2 (cliente CLI ligero sin privilegios vía IPC)
 cargo run -p cli-ui -- ipc --socket /var/run/plc-bridge.sock list
 cargo run -p cli-ui -- ipc --socket /var/run/plc-bridge.sock connect station-plant-a
 cargo run -p cli-ui -- ipc --socket /var/run/plc-bridge.sock disconnect-all
 ```
+
+> **Depuración avanzada de conexiones (`--log-level` / `--log-file` / `RUST_LOG`):**
+> - Niveles soportados en ambos lados: `trace`, `debug`, `info`, `warn`, `error` (también controlable por módulo con `RUST_LOG=agent_local=trace,agent_remote=trace`).
+> - Registra cada paso crítico: handshake TCP/TLS 1.3 mTLS (rechazos de CA/hostname/caducidad), `CONTROL_AUTH`, `KEEP_ALIVE`, tramas L2 (EtherType, supresiones anti-loop y descartes por filtro) y sesiones L3 (`TCP_OPEN`, `TCP_CLOSE`, timeouts y política de subredes).
+> - Los bloques PEM `PRIVATE KEY` se redactan automáticamente (`[REDACTED PRIVATE KEY]`) para no exponer claves privadas en disco ni consola.
 
 ---
 
